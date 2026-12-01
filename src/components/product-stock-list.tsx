@@ -46,6 +46,7 @@ import {
   type ProductPatch,
 } from "@/lib/product-form";
 import {
+  hasUnconfirmedWrite,
   loadProducts,
   updateProducts,
   StorageIntegrityError,
@@ -65,6 +66,7 @@ function StockEditor({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<ProductConflict | null>(null);
   const [saving, setSaving] = useState(false);
 
   // При входе в режим правки выделяем всё значение для быстрой замены.
@@ -81,6 +83,7 @@ function StockEditor({
     baseline.current = product;
     setDraft(formatQuantity(product.stock));
     setError(null);
+    setConflict(null);
     setEditing(true);
   };
 
@@ -91,7 +94,7 @@ function StockEditor({
   };
 
   const commit = async () => {
-    if (saving) return;
+    if (saving || hasUnconfirmedWrite()) return;
     const trimmed = draft.trim();
     const value = trimmed === "" ? null : parseAmount(trimmed);
     if (value === null) {
@@ -99,8 +102,9 @@ function StockEditor({
       return;
     }
     if (
-      draft === formatQuantity(baseline.current.stock) ||
-      value === product.stock
+      !conflict &&
+      (draft === formatQuantity(baseline.current.stock) ||
+        value === baseline.current.stock)
     ) {
       // Значение не изменилось — storage не трогаем.
       setEditing(false);
@@ -113,12 +117,12 @@ function StockEditor({
       await onSave(baseline.current, value);
       setEditing(false);
     } catch (error) {
-      if (error instanceof ProductConflict) baseline.current = error.current;
-      setError(
-        error instanceof ProductConflict
-          ? error.message + " Нажмите Enter для подтверждения."
-          : "Не удалось сохранить остаток"
-      );
+      if (error instanceof ProductConflict) {
+        baseline.current = error.current;
+        setConflict(error);
+      } else {
+        setError("Не удалось сохранить остаток");
+      }
     } finally {
       setSaving(false);
     }
@@ -144,6 +148,9 @@ function StockEditor({
     );
   }
 
+  const notice =
+    error ??
+    (conflict && `${conflict.message} Нажмите Enter для подтверждения.`);
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-1.5">
@@ -154,9 +161,7 @@ function StockEditor({
           inputMode="decimal"
           aria-label={`Остаток, ${product.unit}`}
           aria-invalid={error !== null}
-          aria-describedby={
-            error !== null ? `stock-error-${product.id}` : undefined
-          }
+          aria-describedby={notice ? `stock-error-${product.id}` : undefined}
           className="h-8 w-20 text-sm font-semibold tabular-nums"
           onChange={(event) => {
             setDraft(event.target.value);
@@ -172,7 +177,7 @@ function StockEditor({
             }
           }}
           onBlur={() => {
-            if (saving || error) return;
+            if (saving || error || conflict || hasUnconfirmedWrite()) return;
             const trimmed = draft.trim();
             // Уход с невалидным значением — возвращаем прежний остаток.
             if (trimmed === "" || parseAmount(trimmed) === null) {
@@ -185,13 +190,13 @@ function StockEditor({
         />
         <span className="text-sm text-muted-foreground">{product.unit}</span>
       </div>
-      {error !== null && (
+      {notice && (
         <p
           id={`stock-error-${product.id}`}
           role="alert"
           className="mt-1 text-xs text-destructive"
         >
-          {error}
+          {notice}
         </p>
       )}
     </div>

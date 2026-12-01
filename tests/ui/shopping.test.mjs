@@ -181,6 +181,7 @@ test("неоднозначное увеличение: проверка резу
   open();
   await manual(u);
   await u.click(button("Добавить"));
+  const name = screen.getByLabelText("Название");
   const read = f.storage.getItem,
     write = f.storage.setItem;
   let deny = false;
@@ -196,13 +197,129 @@ test("неоднозначное увеличение: проверка резу
     return read(k);
   };
   await u.click(button("Увеличить"));
+  const preservedWhileBlocked = name.isConnected && name.value === "Хлеб";
   await u.click(button("Проверить результат"));
   assert.equal(f.writes.length, 1);
   deny = false;
   await u.click(button("Проверить результат"));
   await screen.findByRole("button", { name: "Добавить пункт" });
+  assert.equal(preservedWhileBlocked, true);
+  assert.equal(screen.queryByRole("dialog"), null);
+  assert.equal(name.isConnected, false);
   assert.equal(f.read("items")[0].plannedQuantity, 3);
   assert.equal(f.writes.length, 1);
+});
+
+test("неоднозначная запись не произошла: форма сохраняет ввод до явного повтора", async () => {
+  const f = memory({ lists: [list], products: [], items: [] });
+  const u = user();
+  open();
+  await manual(u);
+  const name = screen.getByLabelText("Название");
+  const quantity = screen.getByLabelText("Количество");
+  const submit = button("Добавить");
+  await u.clear(quantity);
+  await u.type(quantity, "4");
+  const read = f.storage.getItem;
+  const write = f.storage.setItem;
+  let deny = false;
+  let attempts = 0;
+  f.storage.setItem = (key, value) => {
+    if (key !== keys.items) return write(key, value);
+    attempts++;
+    deny = true;
+    throw Error("interrupted");
+  };
+  f.storage.getItem = (key) => {
+    if (deny && key === keys.items) throw Error("offline");
+    return read(key);
+  };
+
+  await u.click(submit);
+  await u.click(button("Проверить результат"));
+  assert.ok(screen.getByText(/Результат по-прежнему неизвестен/));
+  await assert.rejects(u.click(submit), /pointer-events/);
+  await u.keyboard("{Escape}");
+  await u.tab();
+  const keptFocus = document.activeElement === button("Проверить результат");
+  assert.equal(screen.queryByRole("button", { name: "Добавить" }), null);
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.read("items"), []);
+
+  deny = false;
+  f.storage.setItem = write;
+  await u.click(button("Проверить результат"));
+  assert.ok(
+    screen.queryByLabelText("Название") === name,
+    "Открытая форма должна сохранить поле"
+  );
+  assert.ok(keptFocus, "Tab должен оставаться в диалоге проверки");
+  assert.equal(name.value, "Хлеб");
+  assert.equal(quantity.value, "4");
+  assert.deepEqual(f.writes, []);
+  await u.click(button("Добавить"));
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.read("items")[0].plannedQuantity, 4);
+});
+
+test("после перезагрузки метка блокирует экран до сверки", async (t) => {
+  const f = memory({ lists: [list], products: [], items: [item] });
+  const key = "fridge.unconfirmed-write.v1";
+  window.sessionStorage.setItem(
+    key,
+    JSON.stringify({
+      key: keys.items,
+      before: JSON.stringify([item]),
+      after: JSON.stringify([{ ...item, plannedQuantity: 4 }]),
+    })
+  );
+  t.after(() => window.sessionStorage.removeItem(key));
+  const u = user();
+  open();
+  assert.equal(screen.queryByRole("button", { name: "Добавить пункт" }), null);
+  await u.click(button("Проверить результат"));
+  await screen.findByRole("button", { name: "Добавить пункт" });
+  assert.equal(window.sessionStorage.getItem(key), null);
+  assert.deepEqual(f.read("items"), [item]);
+  assert.deepEqual(f.writes, []);
+});
+
+test("быстрый редактор остатка после конфликта сохраняет только по Enter", async () => {
+  const f = memory({ products: [product] });
+  const u = user();
+  open(ProductStockList);
+  const edit = await screen.findByRole("button", { name: /Изменить остаток:/ });
+  await u.click(edit);
+  const stock = screen.getByRole("textbox", { name: /Остаток,/ });
+  const adjustStock = (value) => {
+    f.values.set(keys.products, JSON.stringify([{ ...product, stock: value }]));
+  };
+  adjustStock(9);
+  await u.clear(stock);
+  await u.type(stock, "12{Enter}");
+  assert.match(screen.getByRole("alert").textContent, /Остаток — 9/);
+  await u.clear(stock);
+  await u.type(stock, "11");
+  await u.tab();
+  assert.ok(document.activeElement !== stock);
+  assert.equal(f.read("products")[0].stock, 9);
+  assert.deepEqual(f.writes, []);
+
+  adjustStock(8);
+  await u.click(stock);
+  await u.keyboard("{Enter}");
+  assert.match(screen.getByRole("alert").textContent, /Остаток — 8/);
+  assert.equal(f.read("products")[0].stock, 8);
+  await u.click(stock);
+  await u.keyboard("{Enter}");
+  assert.equal(f.read("products")[0].stock, 11);
+
+  await u.click(button(/Изменить остаток:/));
+  const freshStock = screen.getByRole("textbox", { name: /Остаток,/ });
+  await u.clear(freshStock);
+  await u.type(freshStock, "13");
+  await u.tab();
+  assert.equal(f.read("products")[0].stock, 13);
 });
 
 test("правка продукта после изменения остатков: слияние и подтверждение конфликта", async () => {

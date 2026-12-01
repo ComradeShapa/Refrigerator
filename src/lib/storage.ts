@@ -85,12 +85,17 @@ function pendingAttempt(): Attempt | null {
     throw new StorageIntegrityError();
   return { key: String(entry.key), before: entry.before, after: entry.after };
 }
-export function hasUnconfirmedWrite() {
+export function getUnconfirmedWriteStatus(): "current" | "stored" | null {
+  if (uncertain) return "current";
   try {
-    return pendingAttempt() !== null;
+    return pendingAttempt() ? "stored" : null;
   } catch {
-    return true;
+    return "stored";
   }
+}
+
+export function hasUnconfirmedWrite() {
+  return getUnconfirmedWriteStatus() !== null;
 }
 function rememberAttempt(attempt: Attempt) {
   uncertain = attempt;
