@@ -1,0 +1,143 @@
+{
+  "version": 2,
+  "operation": {
+    "version": 2,
+    "completedAt": "2026-11-19T12:00:00.000Z",
+    "generatedIds": [
+      "1",
+      "2",
+      "3"
+    ],
+    "id": "shopping-completion:trip",
+    "target": {
+      "id": "trip",
+      "householdId": "default",
+      "createdAt": "2026-11-19T12:00:00.000Z",
+      "completedAt": null,
+      "status": "active"
+    },
+    "selected": [
+      "i"
+    ],
+    "before": {
+      "products": [],
+      "lists": [
+        {
+          "id": "trip",
+          "householdId": "default",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "completedAt": null,
+          "status": "active"
+        }
+      ],
+      "items": [
+        {
+          "id": "i",
+          "listId": "trip",
+          "productId": null,
+          "name": "Хлеб",
+          "unit": "шт",
+          "plannedQuantity": 2,
+          "actualQuantity": 1,
+          "status": "bought",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "updatedAt": "2026-11-19T12:00:00.000Z"
+        },
+        {
+          "id": "old",
+          "listId": "other",
+          "productId": null,
+          "name": "Хлеб",
+          "unit": "шт",
+          "plannedQuantity": 2,
+          "status": "pending",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "updatedAt": "2026-11-19T12:00:00.000Z",
+          "extra": 1,
+          "actualQuantity": null
+        }
+      ]
+    },
+    "after": {
+      "products": [
+        {
+          "id": "1",
+          "householdId": "default",
+          "name": "Хлеб",
+          "unit": "шт",
+          "stock": 1,
+          "dailyRate": null,
+          "category": null,
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "updatedAt": "2026-11-19T12:00:00.000Z",
+          "lastAutoDeductAt": null
+        }
+      ],
+      "lists": [
+        {
+          "id": "trip",
+          "householdId": "default",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "completedAt": "2026-11-19T12:00:00.000Z",
+          "status": "completed"
+        },
+        {
+          "id": "2",
+          "householdId": "default",
+          "status": "draft",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "completedAt": null
+        }
+      ],
+      "items": [
+        {
+          "id": "i",
+          "listId": "trip",
+          "productId": null,
+          "name": "Хлеб",
+          "unit": "шт",
+          "plannedQuantity": 2,
+          "actualQuantity": 1,
+          "status": "bought",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "updatedAt": "2026-11-19T12:00:00.000Z"
+        },
+        {
+          "id": "old",
+          "listId": "other",
+          "productId": null,
+          "name": "Хлеб",
+          "unit": "шт",
+          "plannedQuantity": 2,
+          "status": "pending",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "updatedAt": "2026-11-19T12:00:00.000Z",
+          "extra": 1,
+          "actualQuantity": null
+        },
+        {
+          "id": "3",
+          "listId": "2",
+          "productId": null,
+          "name": "Хлеб",
+          "unit": "шт",
+          "plannedQuantity": 1,
+          "actualQuantity": null,
+          "status": "pending",
+          "createdAt": "2026-11-19T12:00:00.000Z",
+          "updatedAt": "2026-11-19T12:00:00.000Z"
+        }
+      ]
+    }
+  },
+  "before": {
+    "products": "[]",
+    "lists": "[{\"id\":\"trip\",\"householdId\":\"default\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"completedAt\":null,\"status\":\"active\"}]",
+    "items": "[{\"id\":\"i\",\"listId\":\"trip\",\"productId\":null,\"name\":\"Хлеб\",\"unit\":\"шт\",\"plannedQuantity\":2,\"actualQuantity\":1,\"status\":\"bought\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"updatedAt\":\"2026-11-19T12:00:00.000Z\"},{\"id\":\"old\",\"listId\":\"other\",\"productId\":null,\"name\":\"Хлеб\",\"unit\":\"шт\",\"plannedQuantity\":2,\"status\":\"pending\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"updatedAt\":\"2026-11-19T12:00:00.000Z\",\"extra\":1}]"
+  },
+  "after": {
+    "products": "[{\"id\":\"1\",\"householdId\":\"default\",\"name\":\"Хлеб\",\"unit\":\"шт\",\"stock\":1,\"dailyRate\":null,\"category\":null,\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"updatedAt\":\"2026-11-19T12:00:00.000Z\",\"lastAutoDeductAt\":null}]",
+    "lists": "[{\"id\":\"trip\",\"householdId\":\"default\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"completedAt\":\"2026-11-19T12:00:00.000Z\",\"status\":\"completed\"},{\"id\":\"2\",\"householdId\":\"default\",\"status\":\"draft\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"completedAt\":null}]",
+    "items": "[{\"id\":\"i\",\"listId\":\"trip\",\"productId\":null,\"name\":\"Хлеб\",\"unit\":\"шт\",\"plannedQuantity\":2,\"actualQuantity\":1,\"status\":\"bought\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"updatedAt\":\"2026-11-19T12:00:00.000Z\"},{\"id\":\"old\",\"listId\":\"other\",\"productId\":null,\"name\":\"Хлеб\",\"unit\":\"шт\",\"plannedQuantity\":2,\"status\":\"pending\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"updatedAt\":\"2026-11-19T12:00:00.000Z\",\"extra\":1},{\"id\":\"3\",\"listId\":\"2\",\"productId\":null,\"name\":\"Хлеб\",\"unit\":\"шт\",\"plannedQuantity\":1,\"actualQuantity\":null,\"status\":\"pending\",\"createdAt\":\"2026-11-19T12:00:00.000Z\",\"updatedAt\":\"2026-11-19T12:00:00.000Z\"}]"
+  }
+}

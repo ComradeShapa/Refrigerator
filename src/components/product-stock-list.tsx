@@ -40,7 +40,16 @@ import {
 import { daysLeft, formatDays, formatQuantity } from "@/lib/format";
 import { useAutoDeduction } from "@/hooks/use-auto-deduction";
 import { NUMBER_ERROR, parseAmount } from "@/lib/product-form";
-import { loadProducts, saveProducts } from "@/lib/storage";
+import {
+  editFreshProduct,
+  ProductConflict,
+  type ProductPatch,
+} from "@/lib/product-form";
+import {
+  loadProducts,
+  updateProducts,
+  StorageIntegrityError,
+} from "@/lib/storage";
 import type { Product } from "@/lib/types";
 
 type EditorState = { mode: "create" } | { mode: "edit"; product: Product };
@@ -50,7 +59,7 @@ function StockEditor({
   onSave,
 }: {
   product: Product;
-  onSave: (stock: number) => Promise<void>;
+  onSave: (expected: Product, stock: number) => Promise<void>;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
@@ -67,7 +76,9 @@ function StockEditor({
     input.select();
   }, [editing]);
 
+  const baseline = useRef(product);
   const startEditing = () => {
+    baseline.current = product;
     setDraft(formatQuantity(product.stock));
     setError(null);
     setEditing(true);
@@ -87,7 +98,10 @@ function StockEditor({
       setError(trimmed === "" ? "Введите число" : NUMBER_ERROR);
       return;
     }
-    if (value === product.stock) {
+    if (
+      draft === formatQuantity(baseline.current.stock) ||
+      value === product.stock
+    ) {
       // Значение не изменилось — storage не трогаем.
       setEditing(false);
       setError(null);
@@ -96,12 +110,15 @@ function StockEditor({
     setSaving(true);
     setError(null);
     try {
-      await onSave(value);
+      await onSave(baseline.current, value);
       setEditing(false);
-    } catch {
-      // Запись не прошла: показываем прежний остаток в карточке.
-      setEditing(false);
-      toast.error("Не удалось сохранить остаток");
+    } catch (error) {
+      if (error instanceof ProductConflict) baseline.current = error.current;
+      setError(
+        error instanceof ProductConflict
+          ? error.message + " Нажмите Enter для подтверждения."
+          : "Не удалось сохранить остаток"
+      );
     } finally {
       setSaving(false);
     }
@@ -155,7 +172,7 @@ function StockEditor({
             }
           }}
           onBlur={() => {
-            if (saving) return;
+            if (saving || error) return;
             const trimmed = draft.trim();
             // Уход с невалидным значением — возвращаем прежний остаток.
             if (trimmed === "" || parseAmount(trimmed) === null) {
@@ -190,7 +207,7 @@ function StockCard({
   product: Product;
   onEdit: (product: Product) => void;
   onDelete: (productId: string) => Promise<void>;
-  onStockSave: (productId: string, stock: number) => Promise<void>;
+  onStockSave: (expected: Product, stock: number) => Promise<void>;
 }) {
   const days = daysLeft(product);
   const outOfStock = product.stock === 0;
@@ -259,10 +276,7 @@ function StockCard({
         </div>
       </div>
       <div className="mt-2 flex items-center justify-between gap-3">
-        <StockEditor
-          product={product}
-          onSave={(stock) => onStockSave(product.id, stock)}
-        />
+        <StockEditor product={product} onSave={onStockSave} />
         <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
           {product.dailyRate !== null && product.dailyRate > 0 && (
             <span className="tabular-nums">
@@ -336,6 +350,7 @@ function StockSkeleton() {
 export function ProductStockList() {
   const [products, setProducts] = useState<Product[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [integrity, setIntegrity] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
@@ -350,8 +365,12 @@ export function ProductStockList() {
           setProducts(items);
           setFailed(false);
         }
-      } catch {
-        if (!cancelled) setFailed(true);
+      } catch (error) {
+        if (!cancelled) {
+          if (error instanceof StorageIntegrityError)
+            setIntegrity(error.message);
+          setFailed(true);
+        }
       }
     })();
     return () => {
@@ -412,50 +431,40 @@ export function ProductStockList() {
     setCategory(ALL_CATEGORIES);
   };
 
-  /** Пишет массив целиком в storage и обновляет список. */
-  const replaceProducts = async (next: Product[]) => {
-    await saveProducts(next);
+  const changeProducts = async (change: (fresh: Product[]) => Product[]) => {
+    const next = await updateProducts((fresh) => {
+      const products = change(fresh);
+      return { products, changed: true, result: products };
+    });
     setProducts(next);
   };
-
-  // Сохраняет в storage и сразу показывает продукт: фильтры сбрасываем,
-  // чтобы новый элемент не спрятал активный поиск или категория.
   const handleCreate = async (product: Product) => {
-    await replaceProducts([...(products ?? []), product]);
+    await changeProducts((fresh) => [...fresh, product]);
     resetFilters();
     toast.success("Продукт добавлен");
   };
-
-  const handleUpdate = async (updated: Product) => {
-    if (!products) return;
-    await replaceProducts(
-      products.map((item) =>
-        item.id === updated.id
-          ? // Модалка редактирует снимок: пока она была открыта, автосписание
-            // могло обновить lastAutoDeductAt — берём актуальное значение,
-            // чтобы при следующем прогоне дни не списались повторно.
-            { ...updated, lastAutoDeductAt: item.lastAutoDeductAt }
-          : item
-      )
-    );
+  const handleUpdate = async (expected: Product, patch: ProductPatch) => {
+    await changeProducts((fresh) => editFreshProduct(fresh, expected, patch));
     toast.success("Продукт обновлён");
   };
-
-  const handleDelete = async (productId: string) => {
-    if (!products) return;
-    await replaceProducts(products.filter((item) => item.id !== productId));
+  const handleDelete = async (id: string) => {
+    await changeProducts((fresh) =>
+      fresh.filter((product) => product.id !== id)
+    );
     toast.success("Продукт удалён");
   };
-
-  const handleStockSave = async (productId: string, stock: number) => {
-    if (!products) return;
-    const now = new Date().toISOString();
-    await replaceProducts(
-      products.map((item) =>
-        item.id === productId ? { ...item, stock, updatedAt: now } : item
-      )
+  const handleStockSave = async (expected: Product, stock: number) => {
+    await changeProducts((fresh) =>
+      editFreshProduct(fresh, expected, { stock })
     );
   };
+
+  if (integrity)
+    return (
+      <p role="alert" className="rounded-xl border p-4">
+        {integrity}
+      </p>
+    );
 
   if (failed) {
     return (
@@ -468,7 +477,9 @@ export function ProductStockList() {
           strokeWidth={1.75}
           aria-hidden
         />
-        <p className="mt-3 text-sm font-medium">Не удалось загрузить продукты</p>
+        <p className="mt-3 text-sm font-medium">
+          Не удалось загрузить продукты
+        </p>
         <p className="mx-auto mt-1 max-w-[260px] text-sm text-muted-foreground">
           Возможно, браузер запрещает этому сайту сохранять данные.
         </p>
@@ -503,10 +514,7 @@ export function ProductStockList() {
         </div>
       )}
 
-      <Button
-        className="w-full"
-        onClick={() => setEditor({ mode: "create" })}
-      >
+      <Button className="w-full" onClick={() => setEditor({ mode: "create" })}>
         <Plus className="h-4 w-4" aria-hidden />
         Добавить продукт
       </Button>

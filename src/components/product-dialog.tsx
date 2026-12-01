@@ -32,6 +32,8 @@ import {
 import { formatQuantity } from "@/lib/format";
 import {
   EMPTY_PRODUCT_FORM,
+  ProductConflict,
+  type ProductPatch,
   submitProductForm,
   type ProductFormErrors,
   type ProductFormValues,
@@ -53,7 +55,7 @@ type ProductDialogProps = {
   /** Сохраняет продукт в storage; rejection означает ошибку записи. */
   onCreate: (product: Product) => Promise<void>;
   /** Сохраняет изменения продукта; rejection означает ошибку записи. */
-  onUpdate: (product: Product) => Promise<void>;
+  onUpdate: (expected: Product, patch: ProductPatch) => Promise<void>;
 };
 
 // randomUUID есть только в защищённом контексте — нужен запасной вариант.
@@ -108,6 +110,7 @@ function ProductDialogInner({
   const [values, setValues] = useState<ProductFormValues>(initialValues);
   const [errors, setErrors] = useState<ProductFormErrors>({});
 
+  const [conflict, setConflict] = useState<ProductConflict | null>(null);
   const isDirty = !areSameValues(values, initialValues);
 
   const close = () => onOpenChange(false);
@@ -129,6 +132,7 @@ function ProductDialogInner({
   };
 
   const updateValue = (field: keyof ProductFormValues, value: string) => {
+    setConflict(null);
     setValues((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -147,25 +151,16 @@ function ProductDialogInner({
     setStorageFailed(false);
     try {
       if (mode === "edit" && product !== null) {
-        const updated: Product = {
-          ...product,
-          name: parsed.name,
-          unit: parsed.unit,
-          stock: parsed.stock,
-          dailyRate: parsed.dailyRate,
-          category: parsed.category,
-          updatedAt: now,
-        };
-        const unchanged =
-          updated.name === product.name &&
-          updated.unit === product.unit &&
-          updated.stock === product.stock &&
-          updated.dailyRate === product.dailyRate &&
-          updated.category === product.category;
-        // Изменений нет — не пишем в storage и не трогаем updatedAt.
-        if (!unchanged) {
-          await onUpdate(updated);
+        const patch: ProductPatch = {};
+        for (const key of Object.keys(parsed) as (keyof ProductPatch)[]) {
+          if (
+            values[key] !== initialValues[key] &&
+            parsed[key] !== product[key]
+          )
+            Object.assign(patch, { [key]: parsed[key] });
         }
+        if (Object.keys(patch).length)
+          await onUpdate(conflict?.current ?? product, patch);
       } else {
         const created: Product = {
           id: createId(),
@@ -182,7 +177,11 @@ function ProductDialogInner({
         await onCreate(created);
       }
       close();
-    } catch {
+    } catch (error) {
+      if (error instanceof ProductConflict) {
+        setConflict(error);
+        return;
+      }
       // Не закрываем модалку: введённые данные должны остаться на месте.
       setStorageFailed(true);
     } finally {
@@ -257,6 +256,7 @@ function ProductDialogInner({
               <Select
                 value={values.unit}
                 onValueChange={(value) => {
+                  setConflict(null);
                   setValues((prev) => ({ ...prev, unit: value as Unit }));
                 }}
               >
@@ -291,7 +291,10 @@ function ProductDialogInner({
                 }
               />
               {errors.stock !== undefined && (
-                <p id="product-stock-error" className="text-xs text-destructive">
+                <p
+                  id="product-stock-error"
+                  className="text-xs text-destructive"
+                >
                   {errors.stock}
                 </p>
               )}
@@ -352,11 +355,15 @@ function ProductDialogInner({
                 <option key={item} value={item} />
               ))}
             </datalist>
-            <p id="product-category-hint" className="text-xs text-muted-foreground">
+            <p
+              id="product-category-hint"
+              className="text-xs text-muted-foreground"
+            >
               Выберите существующую или введите новую.
             </p>
           </div>
 
+          {conflict && <p role="alert">{conflict.message}</p>}
           {storageFailed && (
             <p role="alert" className="text-sm font-medium text-destructive">
               {isEdit
@@ -370,7 +377,11 @@ function ProductDialogInner({
               Отмена
             </Button>
             <Button type="submit" disabled={saving}>
-              {saving ? "Сохранение…" : "Сохранить"}
+              {saving
+                ? "Сохранение…"
+                : conflict
+                  ? "Подтвердить замену"
+                  : "Сохранить"}
             </Button>
           </DialogFooter>
         </form>

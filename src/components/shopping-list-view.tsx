@@ -62,6 +62,7 @@ import {
   type ManualItemInput,
 } from "@/lib/shopping-items";
 import {
+  StorageIntegrityError,
   loadProducts,
   hasPendingShoppingCompletion,
   recoverShoppingCompletion,
@@ -304,6 +305,7 @@ export function ShoppingListView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [integrity, setIntegrity] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [creating, setCreating] = useState(false);
   const [addDialog, setAddDialog] = useState<
@@ -359,11 +361,11 @@ export function ShoppingListView() {
     (async () => {
       try {
         const recovered = recoverShoppingCompletion();
-        const [allLists, allItems, allProducts] = await Promise.all([
+        const [allLists, allItems] = await Promise.all([
           loadShoppingLists(),
           loadShoppingItems(),
-          loadProducts(),
         ]);
+        const allProducts = await loadProducts();
         if (!cancelled) {
           const householdLists = allLists.filter(
             (entry) => entry.householdId === DEFAULT_HOUSEHOLD_ID
@@ -386,8 +388,12 @@ export function ShoppingListView() {
           if (recovered)
             toast.success("Поход завершён. Сохранение восстановлено");
         }
-      } catch {
-        if (!cancelled) setFailed(true);
+      } catch (error) {
+        if (!cancelled) {
+          if (error instanceof StorageIntegrityError)
+            setIntegrity(error.message);
+          setFailed(true);
+        }
       }
     })();
     return () => {
@@ -429,9 +435,20 @@ export function ShoppingListView() {
         createdAt: now,
         completedAt: null,
       };
-      await saveShoppingLists([...lists, draft]);
+      if (
+        lists.some(
+          (entry) =>
+            entry.householdId === DEFAULT_HOUSEHOLD_ID &&
+            entry.status !== "completed"
+        )
+      ) {
+        setAttempt((n) => n + 1);
+        return;
+      }
+      await saveShoppingLists([...lists, draft], lists);
       setList(draft);
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageIntegrityError) setIntegrity(error.message);
       // Запись не прошла: состояние не меняем, можно повторить.
       toast.error("Не удалось создать список");
     } finally {
@@ -450,6 +467,17 @@ export function ShoppingListView() {
     savingRef.current = true;
     setAdding(true);
     try {
+      if (
+        !(await loadShoppingLists()).some(
+          (entry) =>
+            entry.id === list.id &&
+            entry.householdId === list.householdId &&
+            entry.status === "draft"
+        )
+      ) {
+        setAttempt((n) => n + 1);
+        throw new Error("Черновик изменился");
+      }
       // Хранилище пишет массив целиком: читаем свежие пункты и дописываем в конец.
       const allItems = await loadShoppingItems();
       if (
@@ -475,12 +503,13 @@ export function ShoppingListView() {
         updatedAt: now,
       };
       const next = [...allItems, item];
-      await saveShoppingItems(next);
+      await saveShoppingItems(next, allItems);
       setItems(next);
       setAddDialog(null);
       requestAnimationFrame(() => addButtonRef.current?.focus());
       toast.success("Добавлено в список");
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageIntegrityError) setIntegrity(error.message);
       // Запись не прошла: модалка остаётся открытой, данные не менялись.
       toast.error("Не удалось добавить пункт");
     } finally {
@@ -494,6 +523,17 @@ export function ShoppingListView() {
     savingRef.current = true;
     setAdding(true);
     try {
+      if (
+        !(await loadShoppingLists()).some(
+          (entry) =>
+            entry.id === list.id &&
+            entry.householdId === list.householdId &&
+            entry.status === "draft"
+        )
+      ) {
+        setAttempt((n) => n + 1);
+        throw new Error("Черновик изменился");
+      }
       const allItems = await loadShoppingItems();
       // Только уже сохранённые данные: актуализируем проверку дублей в форме.
       setItems(allItems);
@@ -504,7 +544,7 @@ export function ShoppingListView() {
         createId(),
         new Date().toISOString()
       );
-      await saveShoppingItems(next);
+      await saveShoppingItems(next, allItems);
       setItems(next);
       setAddDialog(null);
       requestAnimationFrame(() => addButtonRef.current?.focus());
@@ -512,7 +552,7 @@ export function ShoppingListView() {
         input.increaseItem ? "Количество увеличено" : "Добавлено в список"
       );
     } catch (error) {
-      console.error("Не удалось сохранить ручной пункт списка покупок", error);
+      if (error instanceof StorageIntegrityError) setIntegrity(error.message);
       toast.error("Не удалось сохранить пункт. Попробуйте ещё раз");
     } finally {
       savingRef.current = false;
@@ -545,7 +585,7 @@ export function ShoppingListView() {
       snapshot = { lists, items: allItems };
       if (operation.type === "start") {
         const next = startShoppingTrip(lists, allItems, list);
-        await saveShoppingLists(next);
+        await saveShoppingLists(next, lists);
         setList(next.find((entry) => entry.id === list.id) ?? null);
         setItems(allItems);
         toast.success("Поход начат");
@@ -562,7 +602,7 @@ export function ShoppingListView() {
                 new Date().toISOString()
               )
             : removeDraftItem(lists, allItems, list, operation.itemId);
-        if (next !== allItems) await saveShoppingItems(next);
+        if (next !== allItems) await saveShoppingItems(next, allItems);
         setItems(next);
         if (operation.type === "quantity") {
           setEditingId(null);
@@ -605,7 +645,7 @@ export function ShoppingListView() {
         toast.error(DRAFT_ERROR_MESSAGES[error.code]);
         requestAnimationFrame(focusList);
       } else {
-        console.error("Не удалось изменить список покупок", error);
+        if (error instanceof StorageIntegrityError) setIntegrity(error.message);
         toast.error(
           operation.type === "start"
             ? "Не удалось начать поход. Попробуйте ещё раз"
@@ -662,11 +702,12 @@ export function ShoppingListView() {
         }
         throw error;
       }
-      await saveShoppingItems(next);
+      await saveShoppingItems(next, allItems);
       setItems(next);
       toast.success("Изменения сохранены");
       return true;
     } catch (error) {
+      if (error instanceof StorageIntegrityError) setIntegrity(error.message);
       toast.error(
         error instanceof ShoppingActiveError
           ? error.message
@@ -685,8 +726,9 @@ export function ShoppingListView() {
     else focusList();
   };
 
-  const refreshAfterCompletion = () => {
-    const snapshot = loadCompletionSnapshot();
+  const refreshAfterCompletion = (
+    snapshot: ReturnType<typeof loadCompletionSnapshot>
+  ) => {
     const next =
       snapshot.lists
         .filter(
@@ -738,14 +780,47 @@ export function ShoppingListView() {
         new Date().toISOString(),
         createId
       );
-      refreshAfterCompletion();
+      const snapshot = loadCompletionSnapshot();
+      if (
+        !snapshot.lists.some(
+          (entry) =>
+            entry.id === completion.target.id && entry.status === "completed"
+        )
+      )
+        throw new Error("Завершение не подтверждено");
+      refreshAfterCompletion(snapshot);
       toast.success("Поход завершён");
     } catch (error) {
+      if (error instanceof StorageIntegrityError) {
+        setIntegrity(error.message);
+        return;
+      }
       let pending = true;
       try {
         pending = hasPendingShoppingCompletion();
       } catch {
         /* Сохраняем блокировку при недоступном storage. */
+      }
+      if (!pending && !(error instanceof ShoppingCompletionError)) {
+        try {
+          const snapshot = loadCompletionSnapshot();
+          const source = snapshot.lists.find(
+            (entry) =>
+              entry.id === completion.target.id &&
+              entry.householdId === completion.target.householdId
+          );
+          if (source?.status === "completed") {
+            refreshAfterCompletion(snapshot);
+            toast.success("Поход завершён");
+            return;
+          }
+        } catch (readError) {
+          if (readError instanceof StorageIntegrityError) {
+            setIntegrity(readError.message);
+            return;
+          }
+          pending = true;
+        }
       }
       if (pending) {
         setCompletion(null);
@@ -802,12 +877,16 @@ export function ShoppingListView() {
         );
         return;
       }
-      refreshAfterCompletion();
+      refreshAfterCompletion(snapshot);
       setCompletionError(null);
       toast.success("Поход завершён");
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageIntegrityError) {
+        setIntegrity(error.message);
+        return;
+      }
       setCompletionError(
-        "Сохранение ещё недоступно. Повторите восстановление. Данные похода сохранены"
+        "Результат пока не подтверждён. Повторите безопасную проверку."
       );
     } finally {
       savingRef.current = false;
@@ -848,7 +927,7 @@ export function ShoppingListView() {
             }
           : entry
       );
-      await saveShoppingItems(next);
+      await saveShoppingItems(next, snapshot.items);
       setItems(next);
       setRepairId(null);
       toast.success("Плановое количество восстановлено");
@@ -865,6 +944,13 @@ export function ShoppingListView() {
     setFailed(false);
     setAttempt((value) => value + 1);
   };
+
+  if (integrity)
+    return (
+      <p role="alert" className="rounded-xl border p-4">
+        {integrity}
+      </p>
+    );
 
   if (failed) {
     return (

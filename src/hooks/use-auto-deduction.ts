@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { applyDeductions } from "@/lib/auto-deduction";
-import { loadSettings, updateProducts } from "@/lib/storage";
+import {
+  loadSettings,
+  StorageIntegrityError,
+  updateProducts,
+} from "@/lib/storage";
 import type { Product } from "@/lib/types";
 
 /** Итог успешного прогона автосписания — для показа пользователю. */
@@ -76,15 +80,18 @@ export function useAutoDeduction({
             });
             appliedRef.current(result.updatedProducts);
           }
-        } catch {
+        } catch (error) {
           toast.error(
-            "Не удалось обновить остатки. Повторите после восстановления похода"
+            error instanceof StorageIntegrityError
+              ? error.message
+              : "Не удалось подтвердить обновление остатков"
           );
         }
       } catch (error) {
-        console.warn(
-          "Автосписание пропущено: не удалось прочитать данные",
-          error
+        toast.error(
+          error instanceof StorageIntegrityError
+            ? error.message
+            : "Автосписание пропущено: данные недоступны"
         );
       }
       runningRef.current = false;

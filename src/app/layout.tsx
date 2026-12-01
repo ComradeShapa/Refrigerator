@@ -3,6 +3,7 @@ import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
 import type { Metadata } from "next";
 import { ThemeProvider } from "@/components/theme-provider";
+import { StorageWriteCheck } from "@/components/storage-write-check";
 import { Toaster } from "@/components/ui/sonner";
 import site from "./site.json";
 import "./globals.css";
@@ -41,7 +42,7 @@ export default function RootLayout({
           enableSystem={false}
           disableTransitionOnChange
         >
-          {children}
+          <StorageWriteCheck>{children}</StorageWriteCheck>
           <Toaster position="top-center" />
         </ThemeProvider>
       </body>
