@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   TIME_PATTERN,
+  StorageIntegrityError,
   loadSettings,
   resetAllData,
   saveSettings,
@@ -55,6 +56,7 @@ function SettingsSkeleton() {
 export function SettingsList() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [failed, setFailed] = useState(false);
+  const [integrity, setIntegrity] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [dayEndTime, setDayEndTime] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -76,8 +78,12 @@ export function SettingsList() {
           setDayEndTime(value.dayEndTime);
           setFailed(false);
         }
-      } catch {
-        if (!cancelled) setFailed(true);
+      } catch (error) {
+        if (!cancelled) {
+          if (error instanceof StorageIntegrityError)
+            setIntegrity(error.message);
+          setFailed(true);
+        }
       }
     })();
     return () => {
@@ -102,7 +108,7 @@ export function SettingsList() {
     setSaving(true);
     try {
       const next = { ...settings, dayEndTime: value };
-      await saveSettings(next);
+      await saveSettings(next, settings);
       setSettings(next);
       toast.success("Настройки сохранены");
     } catch {
@@ -129,6 +135,13 @@ export function SettingsList() {
     }
   };
 
+  if (integrity)
+    return (
+      <p role="alert" className="rounded-xl border p-4">
+        {integrity}
+      </p>
+    );
+
   if (failed) {
     return (
       <div
@@ -140,7 +153,9 @@ export function SettingsList() {
           strokeWidth={1.75}
           aria-hidden
         />
-        <p className="mt-3 text-sm font-medium">Не удалось загрузить настройки</p>
+        <p className="mt-3 text-sm font-medium">
+          Не удалось загрузить настройки
+        </p>
         <p className="mx-auto mt-1 max-w-[260px] text-sm text-muted-foreground">
           Возможно, браузер запрещает этому сайту сохранять данные.
         </p>

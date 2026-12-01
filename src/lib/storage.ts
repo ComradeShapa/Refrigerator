@@ -23,12 +23,7 @@ import {
  * Асинхронное хранилище приложения. Экраны работают только с этим модулем,
  * поэтому localStorage позже можно заменить на backend без правок интерфейса.
  *
- * Контракт обычного чтения: повреждённый или отсутствующий
- * JSON заменяется значениями по умолчанию (для продуктов — повторным сидом
- * каталога). Запись может бросить исключение (недоступный localStorage,
- * переполнение квоты) — вызывающий код решает, как показать проблему.
- * Ошибки восстановления журнала бросаются и при чтении: частично применённые
- * данные нельзя показывать или заменять значениями по умолчанию.
+ * Создание начального каталога разрешено только при отсутствии ключа.
  */
 
 // Ключи v2: форма данных изменилась (householdId, статусы, новая Settings),
@@ -50,25 +45,141 @@ function getLocalStorage(): Storage | null {
   }
 }
 
-function readJson(key: string): unknown {
-  recoverShoppingCompletion();
-  const storage = getLocalStorage();
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(key);
-    if (raw === null) return null;
-    return JSON.parse(raw) as unknown;
-  } catch (error) {
-    console.error(`Не удалось прочитать «${key}» из localStorage`, error);
-    return null;
+export class StorageIntegrityError extends Error {
+  constructor(
+    message = "Сохранённые данные повреждены. Изменения заблокированы."
+  ) {
+    super(message);
   }
 }
 
-function writeJson(key: string, value: unknown): void {
-  recoverShoppingCompletion();
-  const storage = getLocalStorage();
-  if (!storage) throw new Error("localStorage недоступен");
-  storage.setItem(key, JSON.stringify(value));
+export class UnconfirmedWrite extends Error {
+  constructor() {
+    super("Результат записи неизвестен. Сначала проверьте сохранённые данные.");
+  }
+}
+
+type Attempt = { key: string; before: string | null; after: string };
+let uncertain: Attempt | null = null;
+
+const listeners = new Set<() => void>();
+export function subscribeToUnconfirmedWrite(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+// Сверка после обновления вкладки не повторяет запись.
+const ATTEMPT_KEY = "fridge.unconfirmed-write.v1";
+function pendingAttempt(): Attempt | null {
+  if (uncertain || typeof window === "undefined") return uncertain;
+  const raw = window.sessionStorage?.getItem(ATTEMPT_KEY);
+  if (raw == null) return null;
+  const entry = readValue(raw);
+  if (
+    !isRecord(entry) ||
+    !Object.values<string>(KEYS).includes(String(entry.key)) ||
+    (entry.before !== null && typeof entry.before !== "string") ||
+    typeof entry.after !== "string"
+  )
+    throw new StorageIntegrityError();
+  return { key: String(entry.key), before: entry.before, after: entry.after };
+}
+export function getUnconfirmedWriteStatus(): "current" | "stored" | null {
+  if (uncertain) return "current";
+  try {
+    return pendingAttempt() ? "stored" : null;
+  } catch {
+    return "stored";
+  }
+}
+
+export function hasUnconfirmedWrite() {
+  return getUnconfirmedWriteStatus() !== null;
+}
+function rememberAttempt(attempt: Attempt) {
+  uncertain = attempt;
+  for (const listener of listeners) listener();
+}
+
+export function verifyLastWrite(): "saved" | "unchanged" | null {
+  const attempt = pendingAttempt();
+  if (!attempt) {
+    for (const listener of listeners) listener();
+    return null;
+  }
+  const raw = requireStorage().getItem(attempt.key);
+  const outcome =
+    raw === attempt.after
+      ? "saved"
+      : raw === attempt.before
+        ? "unchanged"
+        : null;
+  if (!outcome) throw new UnconfirmedWrite();
+  clearAttemptMarker();
+  uncertain = null;
+  for (const listener of listeners) listener();
+  return outcome;
+}
+
+function clearAttemptMarker() {
+  if (window.sessionStorage?.getItem(ATTEMPT_KEY) != null) {
+    window.sessionStorage.removeItem(ATTEMPT_KEY);
+    if (window.sessionStorage.getItem(ATTEMPT_KEY) !== null)
+      throw new UnconfirmedWrite();
+  }
+}
+
+function readValue(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new StorageIntegrityError();
+  }
+}
+
+function confirmedWrite(key: string, before: string | null, after: string) {
+  const storage = requireStorage();
+  if (storage.getItem(key) !== before)
+    throw new Error("Данные изменились. Обновите экран.");
+  if (before === after) return;
+  const attempt = { key, before, after };
+  const session = window.sessionStorage;
+  if (session) {
+    // Проверяем метку до записи, чтобы сведения сохранились даже при перезагрузке.
+    const marker = JSON.stringify(attempt);
+    try {
+      session.setItem(ATTEMPT_KEY, marker);
+      if (session.getItem(ATTEMPT_KEY) !== marker) throw new UnconfirmedWrite();
+    } catch (error) {
+      if (hasUnconfirmedWrite()) rememberAttempt(attempt);
+      throw error;
+    }
+  }
+  let failure: unknown;
+  try {
+    storage.setItem(key, after);
+  } catch (error) {
+    failure = error;
+  }
+  let observed: string | null | undefined;
+  try {
+    observed = storage.getItem(key);
+  } catch {
+    // До отдельной проверки нельзя повторять даже операцию с одним ключом.
+  }
+  if (observed === after || observed === before) {
+    try {
+      clearAttemptMarker();
+    } catch {
+      rememberAttempt(attempt);
+      throw new UnconfirmedWrite();
+    }
+    if (observed === after) return;
+    throw failure ?? new Error("Запись не сохранена");
+  }
+  rememberAttempt(attempt);
+  throw new UnconfirmedWrite();
 }
 
 const UNITS: readonly string[] = ["шт", "г", "кг", "мл", "л"];
@@ -94,7 +205,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseTimestamp(value: unknown): string | null {
-  return typeof value === "string" && !Number.isNaN(Date.parse(value))
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value)))
+    return null;
+  // Date.parse также принимает "0" и переносит 31 февраля в март.
+  const iso =
+    /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/i.exec(
+      value
+    );
+  if (!iso) return null;
+  const day = new Date(iso[1] + "T00:00:00Z");
+  return Number.isFinite(day.getTime()) &&
+    day.toISOString().split("T")[0] === iso[1]
     ? value
     : null;
 }
@@ -198,34 +319,138 @@ function parseShoppingItem(value: unknown): ShoppingItem | null {
 /** Формат времени HH:mm (00:00–23:59): единая валидация для storage и UI. */
 export const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
-function parseSettings(raw: unknown): AppSettings {
-  if (!isRecord(raw)) return { ...DEFAULT_SETTINGS };
-  const dayEndTime =
-    typeof raw.dayEndTime === "string" && TIME_PATTERN.test(raw.dayEndTime)
-      ? raw.dayEndTime
-      : DEFAULT_SETTINGS.dayEndTime;
+function settingsValue(raw: string | null): AppSettings {
+  if (raw === null) return { ...DEFAULT_SETTINGS };
+  const entry = readValue(raw);
+  if (
+    !isRecord(entry) ||
+    typeof entry.dayEndTime !== "string" ||
+    !TIME_PATTERN.test(entry.dayEndTime) ||
+    !optionalString(entry.timezone)
+  )
+    throw new StorageIntegrityError();
   return {
-    dayEndTime,
-    timezone: parseOptionalText(raw.timezone),
+    ...entry,
+    dayEndTime: entry.dayEndTime,
+    timezone: parseOptionalText(entry.timezone),
   };
 }
 
-function parseArray<T>(
-  raw: unknown,
-  parseItem: (value: unknown) => T | null
-): T[] | null {
-  if (!Array.isArray(raw)) return null;
-  return raw.flatMap((value) => {
-    const item = parseItem(value);
-    return item === null ? [] : [item];
+function optionalString(value: unknown) {
+  return value == null || typeof value === "string";
+}
+
+type Row = Product | ShoppingList | ShoppingItem;
+type Parser<T extends Row> = (value: unknown) => T | null;
+
+function rows<T extends Row>(
+  key: string,
+  raw: string | null,
+  parse: Parser<T>
+) {
+  const entries = raw === null ? [] : readValue(raw);
+  if (!Array.isArray(entries)) throw new StorageIntegrityError();
+  const ids = new Set<string>();
+  return entries.map((entry: unknown) => {
+    const row = parse(entry);
+    if (!row || !isRecord(entry) || !row.id.trim() || ids.has(row.id))
+      throw new StorageIntegrityError();
+    ids.add(row.id);
+    if (
+      key !== KEYS.shoppingItems &&
+      entry.householdId !== undefined &&
+      (typeof entry.householdId !== "string" || !entry.householdId.trim())
+    )
+      throw new StorageIntegrityError();
+    if (
+      key === KEYS.products &&
+      (parseNumber(entry.stock) === null ||
+        Number(entry.stock) < 0 ||
+        !String(entry.name).trim() ||
+        !optionalString(entry.category) ||
+        (entry.dailyRate != null &&
+          (parseNumber(entry.dailyRate) === null ||
+            Number(entry.dailyRate) < 0)) ||
+        (entry.lastAutoDeductAt != null &&
+          !parseTimestamp(entry.lastAutoDeductAt)))
+    )
+      throw new StorageIntegrityError();
+    if (
+      key === KEYS.shoppingLists &&
+      (entry.status === "completed"
+        ? !parseTimestamp(entry.completedAt)
+        : entry.completedAt != null)
+    )
+      throw new StorageIntegrityError();
+    if (
+      key === KEYS.shoppingItems &&
+      (!String(entry.listId).trim() ||
+        !optionalString(entry.productId) ||
+        !optionalString(entry.name) ||
+        (!parseOptionalText(entry.productId) &&
+          !parseOptionalText(entry.name)?.trim()) ||
+        (entry.plannedQuantity != null &&
+          parseNumber(entry.plannedQuantity) === null))
+    )
+      throw new StorageIntegrityError();
+    return { original: entry, value: { ...entry, ...row } };
   });
 }
 
-function readProducts(): Product[] {
-  const parsed = parseArray(readJson(KEYS.products), parseProduct);
-  if (parsed) return parsed;
+function readRows<T extends Row>(key: string, parse: Parser<T>) {
+  recoverShoppingCompletion();
+  return rows(key, requireStorage().getItem(key), parse).map(
+    (entry) => entry.value
+  );
+}
 
-  // Первый запуск или повреждённые данные: создаём базовый каталог.
+function saveRows<T extends Row>(
+  key: string,
+  parse: Parser<T>,
+  next: T[],
+  expected?: T[]
+) {
+  recoverShoppingCompletion();
+  const before = requireStorage().getItem(key);
+  const current = rows(key, before, parse);
+  if (
+    expected &&
+    !sameCompletionData(
+      current.map((row) => row.value),
+      expected
+    )
+  )
+    throw new Error("Данные изменились. Обновите экран.");
+  const byId = new Map(current.map((row) => [row.value.id, row]));
+  const result = next.map((row) => {
+    const previous = byId.get(row.id);
+    if (!previous) return row;
+    const merged = { ...previous.original };
+    const normalized: Record<string, unknown> = previous.value;
+    for (const [field, value] of Object.entries(row)) {
+      if (!sameCompletionData(normalized[field], value)) merged[field] = value;
+    }
+    if (
+      "actualQuantity" in row &&
+      "status" in row &&
+      (!sameCompletionData(normalized.status, row.status) ||
+        !sameCompletionData(normalized.actualQuantity, row.actualQuantity))
+    ) {
+      merged.status = row.status;
+      merged.actualQuantity = row.actualQuantity;
+    }
+    return merged;
+  });
+  const after = JSON.stringify(result);
+  rows(key, after, parse);
+  confirmedWrite(key, before, after);
+}
+
+function readProducts(): Product[] {
+  recoverShoppingCompletion();
+  const before = requireStorage().getItem(KEYS.products);
+  if (before !== null)
+    return rows(KEYS.products, before, parseProduct).map((row) => row.value);
   const now = new Date().toISOString();
   const products: Product[] = SEED_CATALOG.map((item) => ({
     id: item.id,
@@ -239,7 +464,7 @@ function readProducts(): Product[] {
     updatedAt: now,
     lastAutoDeductAt: null,
   }));
-  writeJson(KEYS.products, products);
+  confirmedWrite(KEYS.products, null, JSON.stringify(products));
   return products;
 }
 
@@ -256,29 +481,37 @@ export async function updateProducts<T>(
   }
 ): Promise<T> {
   recoverShoppingCompletion();
-  const updated = update(readProducts());
-  if (updated.changed) writeJson(KEYS.products, updated.products);
+  const current = readProducts();
+  const updated = update(current);
+  if (updated.changed)
+    saveRows(KEYS.products, parseProduct, updated.products, current);
   return updated.result;
 }
 
 export async function saveProducts(products: Product[]): Promise<void> {
-  writeJson(KEYS.products, products);
+  saveRows(KEYS.products, parseProduct, products);
 }
 
 export async function loadShoppingLists(): Promise<ShoppingList[]> {
-  return parseArray(readJson(KEYS.shoppingLists), parseShoppingList) ?? [];
+  return readRows(KEYS.shoppingLists, parseShoppingList);
 }
 
-export async function saveShoppingLists(lists: ShoppingList[]): Promise<void> {
-  writeJson(KEYS.shoppingLists, lists);
+export async function saveShoppingLists(
+  lists: ShoppingList[],
+  expected?: ShoppingList[]
+): Promise<void> {
+  saveRows(KEYS.shoppingLists, parseShoppingList, lists, expected);
 }
 
 export async function loadShoppingItems(): Promise<ShoppingItem[]> {
-  return parseArray(readJson(KEYS.shoppingItems), parseShoppingItem) ?? [];
+  return readRows(KEYS.shoppingItems, parseShoppingItem);
 }
 
-export async function saveShoppingItems(items: ShoppingItem[]): Promise<void> {
-  writeJson(KEYS.shoppingItems, items);
+export async function saveShoppingItems(
+  items: ShoppingItem[],
+  expected?: ShoppingItem[]
+): Promise<void> {
+  saveRows(KEYS.shoppingItems, parseShoppingItem, items, expected);
 }
 
 /**
@@ -300,11 +533,22 @@ export async function loadActiveShoppingList(): Promise<ShoppingList | null> {
 }
 
 export async function loadSettings(): Promise<AppSettings> {
-  return parseSettings(readJson(KEYS.settings));
+  recoverShoppingCompletion();
+  return settingsValue(requireStorage().getItem(KEYS.settings));
 }
 
-export async function saveSettings(settings: AppSettings): Promise<void> {
-  writeJson(KEYS.settings, settings);
+export async function saveSettings(
+  settings: AppSettings,
+  expected?: AppSettings
+): Promise<void> {
+  recoverShoppingCompletion();
+  const before = requireStorage().getItem(KEYS.settings);
+  const current = settingsValue(before);
+  if (expected && !sameCompletionData(current, expected))
+    throw new Error("Настройки изменились");
+  const after = JSON.stringify({ ...current, ...settings });
+  settingsValue(after);
+  confirmedWrite(KEYS.settings, before, after);
 }
 
 /**
@@ -313,6 +557,7 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
  * Бросает исключение, если localStorage недоступен или запись не удалась.
  */
 export async function resetAllData(): Promise<void> {
+  recoverShoppingCompletion();
   const storage = getLocalStorage();
   if (!storage) throw new Error("localStorage недоступен");
   // Сначала собираем ключи: удаление во время перебора сдвигает индексы.
@@ -352,34 +597,19 @@ function requireStorage(): Storage {
   if (!storage) throw new Error("Не удалось открыть хранилище");
   return storage;
 }
-function parseSnapshot(
+function strictSnapshot(
   raw: Record<DataKey, string | null>
 ): CompletionSnapshot {
-  function array<T>(key: DataKey, parse: (value: unknown) => T | null): T[] {
-    const value: unknown = raw[key] === null ? [] : JSON.parse(raw[key]!);
-    if (!Array.isArray(value))
-      throw new Error("Повреждённые данные. Завершение заблокировано");
-    return value.map((entry: unknown) => {
-      const parsed = parse(entry);
-      if (!parsed || !isRecord(entry))
-        throw new Error("Повреждённая запись. Завершение заблокировано");
-      if (
-        key === "products" &&
-        (typeof entry.stock !== "number" ||
-          !Number.isFinite(entry.stock) ||
-          entry.stock < 0)
-      )
-        throw new Error(
-          "Некорректный остаток. Исправьте его перед завершением"
-        );
-      // Сохраняем также неизвестные поля; валидные чужие записи не теряются.
-      return { ...entry, ...parsed };
-    });
-  }
   return {
-    products: array("products", parseProduct),
-    lists: array("lists", parseShoppingList),
-    items: array("items", parseShoppingItem),
+    products: rows(KEYS.products, raw.products, parseProduct).map(
+      (row) => row.value
+    ),
+    lists: rows(KEYS.shoppingLists, raw.lists, parseShoppingList).map(
+      (row) => row.value
+    ),
+    items: rows(KEYS.shoppingItems, raw.items, parseShoppingItem).map(
+      (row) => row.value
+    ),
   };
 }
 function readData(storage: Storage): Record<DataKey, string | null> {
@@ -398,8 +628,8 @@ function readData(storage: Storage): Record<DataKey, string | null> {
  * Гарантия: одна вкладка, включая перезапуск. Межвкладочной блокировки нет.
  */
 export function recoverShoppingCompletion(): boolean {
-  const storage = getLocalStorage();
-  if (!storage) return false;
+  if (pendingAttempt()) throw new UnconfirmedWrite();
+  const storage = requireStorage();
   const raw = storage.getItem(COMPLETION_KEY);
   if (raw === null) return false;
   const journal = validateCompletionJournal(() => JSON.parse(raw) as unknown);
@@ -409,7 +639,7 @@ export function recoverShoppingCompletion(): boolean {
       current[key] !== journal.before[key] &&
       current[key] !== journal.after[key]
     )
-      throw new Error(
+      throw new StorageIntegrityError(
         "Данные изменились вне операции. Автоматическое восстановление заблокировано"
       );
   }
@@ -425,6 +655,8 @@ export function recoverShoppingCompletion(): boolean {
       "Не удалось подтвердить сохранение похода. Журнал сохранён для безопасного повтора"
     );
   storage.removeItem(COMPLETION_KEY);
+  if (storage.getItem(COMPLETION_KEY) !== null)
+    throw new Error("Не удалось подтвердить очистку журнала");
   return true;
 }
 
@@ -433,7 +665,7 @@ export function hasPendingShoppingCompletion(): boolean {
 }
 export function loadCompletionSnapshot(): CompletionSnapshot {
   recoverShoppingCompletion();
-  return parseSnapshot(readData(requireStorage()));
+  return strictSnapshot(readData(requireStorage()));
 }
 export function commitShoppingCompletion(
   build: (snapshot: CompletionSnapshot) => CompletionOperation
@@ -441,7 +673,7 @@ export function commitShoppingCompletion(
   recoverShoppingCompletion();
   const storage = requireStorage();
   const beforeRaw = readData(storage);
-  const before = parseSnapshot(beforeRaw);
+  const before = strictSnapshot(beforeRaw);
   const operation = build(before);
   const after = completionImages(beforeRaw, before, operation.after);
   const journal: CompletionJournal = {
@@ -453,7 +685,8 @@ export function commitShoppingCompletion(
   validateCompletionJournal(() => journal);
   // Первая запись: если она не удалась, основные ключи ещё не тронуты.
   storage.setItem(COMPLETION_KEY, JSON.stringify(journal));
-  recoverShoppingCompletion();
+  if (!recoverShoppingCompletion())
+    throw new Error("Не удалось подтвердить завершение похода");
 }
 
 /** Точные raw images: неизменённые legacy/чужие записи остаются исходными. */
@@ -503,7 +736,7 @@ function validateCompletionJournal(read: () => unknown): CompletionJournal {
       )
         throw new Error("images");
     }
-    const before = parseSnapshot(journal.before);
+    const before = strictSnapshot(journal.before);
     if (!sameCompletionData(before, journal.operation.before))
       throw new Error("before");
     validateCompletionOperation(journal.operation);
@@ -526,7 +759,7 @@ function validateCompletionJournal(read: () => unknown): CompletionJournal {
     return journal;
   } catch {
     // Старые журналы без replay-метаданных также остаются заблокированными.
-    throw new Error(
+    throw new StorageIntegrityError(
       "Не удалось проверить данные завершения похода. Восстановление заблокировано; журнал и сохранённые данные оставлены без изменений"
     );
   }

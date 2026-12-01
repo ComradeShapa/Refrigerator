@@ -1,4 +1,4 @@
-import type { Unit } from "@/lib/types";
+import type { Product, Unit } from "@/lib/types";
 
 export const NUMBER_ERROR = "Введите неотрицательное число";
 
@@ -56,7 +56,9 @@ export type ProductFormResult =
  * создания и редактирования: сообщения об ошибках и правила разбора
  * чисел (запятая как десятичный разделитель) заданы здесь.
  */
-export function submitProductForm(values: ProductFormValues): ProductFormResult {
+export function submitProductForm(
+  values: ProductFormValues
+): ProductFormResult {
   const errors: ProductFormErrors = {};
 
   const name = values.name.trim();
@@ -97,4 +99,51 @@ export function submitProductForm(values: ProductFormValues): ProductFormResult 
       category: category === "" ? null : category,
     },
   };
+}
+
+export type ProductPatch = Partial<ParsedProductForm>;
+
+const fieldLabels = {
+  name: "Название",
+  unit: "Единица",
+  category: "Категория",
+  stock: "Остаток",
+  dailyRate: "Расход",
+};
+
+export class ProductConflict extends Error {
+  readonly current: Product;
+  constructor(current: Product, fields: (keyof ParsedProductForm)[]) {
+    super(
+      "Актуальные значения: " +
+        fields
+          .map(
+            (key) => fieldLabels[key] + " — " + (current[key] ?? "не задано")
+          )
+          .join(", ") +
+        ". Проверьте ввод и подтвердите замену."
+    );
+    this.current = current;
+  }
+}
+
+export function editFreshProduct(
+  products: Product[],
+  expected: Product,
+  patch: ProductPatch
+): Product[] {
+  const current = products.find(
+    (row) => row.id === expected.id && row.householdId === expected.householdId
+  );
+  if (!current) throw new Error("Продукт больше недоступен");
+  const fields = Object.keys(patch) as (keyof ParsedProductForm)[];
+  const conflicts = fields.filter(
+    (key) => current[key] !== expected[key] && current[key] !== patch[key]
+  );
+  if (conflicts.length) throw new ProductConflict(current, conflicts);
+  return products.map((row) =>
+    row === current
+      ? { ...current, ...patch, updatedAt: new Date().toISOString() }
+      : row
+  );
 }
